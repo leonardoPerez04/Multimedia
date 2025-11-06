@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Asistente de Voz - Tienda de Música</title>
+    <!-- Incluimos Tailwind CSS para el diseño -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        /* Estilo personalizado para la fuente y el fondo */
+        body {
+            font-family: 'Inter', sans-serif;
+            background: linear-gradient(135deg, #1e3a8a, #4c1d95);
+        }
+
+        /* Animación para el indicador de escucha */
+        @keyframes pulse {
+
+            0%,
+            100% {
+                opacity: 1;
+                transform: scale(1);
+            }
+
+            50% {
+                opacity: 0.5;
+                transform: scale(1.1);
+            }
+        }
+
+        .listening-pulse {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+
+        /* Estilos para las burbujas de chat */
+        .chat-bubble {
+            max-width: 80%;
+            padding: 0.75rem 1rem;
+            border-radius: 1rem;
+            margin-bottom: 0.5rem;
+            word-wrap: break-word;
+        }
+
+        .user-bubble {
+            background-color: #3b82f6;
+            /* Azul */
+            color: white;
+            align-self: flex-end;
+            border-bottom-right-radius: 0.25rem;
+        }
+
+        .sys-bubble {
+            background-color: #e5e7eb;
+            /* Gris claro */
+            color: #1f2937;
+            align-self: flex-start;
+            border-bottom-left-radius: 0.25rem;
+        }
+    </style>
+</head>
+
+<body class="text-white min-h-screen flex items-center justify-center p-4">
+
+    <div
+        class="bg-white bg-opacity-10 backdrop-filter backdrop-blur-lg rounded-2xl shadow-2xl p-6 md:p-10 max-w-2xl w-full border border-white border-opacity-20">
+
+        <header class="text-center mb-6">
+            <h1 class="text-3xl font-bold mb-2">Asistente de Música 🎵</h1>
+            <p class="text-lg opacity-80">Di <strong class="font-semibold text-cyan-300">"música"</strong> para activar
+                el asistente.</p>
+        </header>
+
+        <main>
+            <!-- Área de la conversación (chat) -->
+            <div id="chat-container"
+                class="h-64 md:h-80 overflow-y-auto bg-black bg-opacity-20 rounded-lg p-4 mb-6 flex flex-col space-y-2">
+                <!-- Los mensajes aparecerán aquí -->
+                <div class="sys-bubble">¡Hola! Soy tu asistente. Di "música" para empezar.</div>
+            </div>
+
+            <!-- Controles y Estado -->
+            <div class="text-center">
+                <button id="mic-button"
+                    class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 px-6 rounded-full shadow-lg transition-all duration-300 transform hover:scale-105 focus:outline-none focus:ring-4 focus:ring-blue-300 focus:ring-opacity-50">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8" fill="none" viewBox="0 0 24 24"
+                        stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                    </svg>
+                </button>
+                <div id="status-display" class="mt-4 text-sm opacity-70 h-5">
+                    Toca el micrófono para activar
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        // --- Referencias del DOM ---
+        const micButton = document.getElementById('mic-button');
+        const chatContainer = document.getElementById('chat-container');
+        const statusDisplay = document.getElementById('status-display');
+
+        // --- Configuración de STT (Speech to Text) ---
+        // Comprobamos la compatibilidad del navegador
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        let recognition;
+
+        if (SpeechRecognition) {
+            recognition = new SpeechRecognition();
+            recognition.lang = 'es-ES'; // Español
+            recognition.continuous = true; // Sigue escuchando
+            recognition.interimResults = false; // Solo resultados finales
+        } else {
+            console.error("El navegador no soporta Speech Recognition.");
+            statusDisplay.textContent = "Tu navegador no soporta reconocimiento de voz.";
+            micButton.disabled = true;
+        }
+
+        // --- Configuración de TTS (Text to Speech) ---
+        const synth = window.speechSynthesis;
+
+        // --- Variables de Estado del IVR ---
+        let listening = false;
+        let conversationLevel = 0; // 0: Inactivo, 1: Esperando categoría, 2: Esperando producto, 3: Esperando detalle
+        let currentCategory = ""; // "guitarras", "teclados", "baterias"
+
+        const activationWord = "música";
+
+        // --- Lógica Principal del IVR ---
+
+        // Función para que el sistema hable (TTS)
+        function speak(text) {
+            if (synth.speaking) {
+                console.warn("SpeechSynthesis.speaking: Ya estaba hablando...");
+                synth.cancel();
+            }
+
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'es-ES';
+
+            // Añadir burbuja de chat del sistema
+            addChatBubble(text, 'sys');
+
+            // Detener el reconocimiento mientras habla el sistema
+            if (listening) {
+                recognition.stop();
+                listening = false;
+            }
+
+            utterance.onend = () => {
+                // Reiniciar el reconocimiento después de que el sistema hable
+                if (conversationLevel > 0) {
+                    startListening();
+                } else {
+                    // Si la conversación terminó, vuelve al estado inicial
+                    statusDisplay.textContent = `Di "${activationWord}" para activar.`;
+                    micButton.classList.remove('bg-red-600', 'listening-pulse');
+                    micButton.classList.add('bg-blue-600');
+                }
+            };
+
+            utterance.onerror = (event) => {
+                console.error("Error en SpeechSynthesis:", event);
+            };
+
+            synth.speak(utterance);
+        }
+
+        // Función para procesar la entrada de voz del usuario
+        function handleVoiceInput(transcript) {
+            const input = transcript.toLowerCase().trim();
+            addChatBubble(transcript, 'user'); // Muestra lo que dijo el usuario
+
+            console.log(`Nivel: ${conversationLevel}, Input: "${input}"`);
+
+            // Nivel 0: Esperando palabra de activación
+            if (conversationLevel === 0) {
+                if (input.includes(activationWord)) {
+                    conversationLevel = 1;
+                    speak("¡Hola! Bienvenido a la tienda de música. ¿Te interesa saber sobre guitarras, teclados o baterías?");
+                }
+                return; // No procesar más si no está activo
+            }
+
+            // --- Flujo de conversación activo ---
+
+            // Comandos globales (gracias, adiós, cancelar)
+            if (input.includes("gracias") || input.includes("adiós") || input.includes("terminar")) {
+                conversationLevel = 0;
+                currentCategory = "";
+                speak("Ha sido un placer. ¡Vuelve pronto!");
+                return;
+            }
+
+            if (input.includes("cancelar") || input.includes("menú principal")) {
+                conversationLevel = 1;
+                currentCategory = "";
+                speak("Entendido. ¿Qué otra categoría te interesa: guitarras, teclados o baterías?");
+                return;
+            }
+
+            // Nivel 1: Esperando categoría (Guitarras, Teclados, Baterías)
+            if (conversationLevel === 1) {
+                if (input.includes("guitarra")) {
+                    conversationLevel = 2;
+                    currentCategory = "guitarras";
+                    speak("Buena elección. ¿Qué tipo de guitarra buscas: acústica, eléctrica o clásica?");
+                } else if (input.includes("teclado")) {
+                    conversationLevel = 2;
+                    currentCategory = "teclados";
+                    speak("Perfecto. ¿Buscas un teclado para principiantes, un sintetizador profesional o un piano digital?");
+                } else if (input.includes("batería")) {
+                    conversationLevel = 2;
+                    currentCategory = "baterias";
+                    speak("¡Genial! ¿Prefieres una batería acústica o una batería electrónica?");
+                } else {
+                    speak("No te entendí. Por favor, dime si prefieres guitarras, teclados o baterías.");
+                }
+                return;
+            }
+
+            // Nivel 2: Esperando tipo de producto
+            if (conversationLevel === 2) {
+                // Nivel 3: Flujo de GUITARRAS
+                if (currentCategory === "guitarras") {
+                    if (input.includes("eléctrica")) {
+                        conversationLevel = 3;
+                        speak("La guitarra eléctrica Fender Stratocaster es la más popular. Cuesta 1500 dólares. ¿Quieres saber sus especificaciones o el precio de la Gibson Les Paul?");
+                    } else if (input.includes("acústica")) {
+                        conversationLevel = 3;
+                        speak("La Yamaha F310 es excelente para empezar. Cuesta 200 dólares. ¿Quieres detalles o prefieres ver la Martin D-28?");
+                    } else if (input.includes("clásica")) {
+                        conversationLevel = 3;
+                        speak("La Alhambra 1C es una gran guitarra clásica española por 350 dólares. ¿Te doy más detalles o buscas otra cosa?");
+                    } else {
+                        speak("No entendí el tipo de guitarra. ¿Es acústica, eléctrica o clásica?");
+                    }
+                }
+                // Nivel 3: Flujo de TECLADOS
+                else if (currentCategory === "teclados") {
+                    if (input.includes("principiante")) {
+                        conversationLevel = 3;
+                        speak("El Casio CT-S200 es ideal, con 61 teclas por 150 dólares. ¿Quieres detalles o ver opciones con más teclas?");
+                    } else if (input.includes("sintetizador")) {
+                        conversationLevel = 3;
+                        speak("El Moog Matriarch es un sintetizador analógico increíble por 2200 dólares. ¿Hablamos de sus funciones o vemos el Korg Minilogue?");
+                    } else if (input.includes("piano digital")) {
+                        conversationLevel = 3;
+                        speak("El Roland FP-30X tiene 88 teclas contrapesadas y un gran sonido por 750 dólares. ¿Te interesa o vemos la serie Yamaha P?");
+                    } else {
+                        speak("No entendí el tipo de teclado. ¿Es para principiantes, un sintetizador o un piano digital?");
+                    }
+                }
+                // Nivel 3: Flujo de BATERÍAS
+                else if (currentCategory === "baterias") {
+                    if (input.includes("acústica")) {
+                        conversationLevel = 3;
+                        speak("La Pearl Roadshow es un kit completo para empezar por 500 dólares. ¿Hablamos de los componentes o prefieres una Tama Imperialstar?");
+                    } else if (input.includes("electrónica")) {
+                        conversationLevel = 3;
+                        speak("La Roland TD-07DMK es muy popular por su sensibilidad y sonido, cuesta 1000 dólares. ¿Quieres detalles de sus módulos o vemos la Alesis Nitro Mesh?");
+                    } else {
+                        speak("No capté el tipo. ¿Batería acústica o electrónica?");
+                    }
+                }
+                return;
+            }
+
+            // Nivel 3: Esperando confirmación o más detalles
+            if (conversationLevel === 3) {
+                // Este nivel es más abierto, podría manejar precios, especificaciones, comparaciones.
+                // Por simplicidad, aquí solo daremos un dato más y volveremos.
+                if (input.includes("precio") || input.includes("cuánto cuesta")) {
+                    speak("Los precios que te di son ofertas actuales. ¿Deseas volver al menú principal para ver otra categoría?");
+                    conversationLevel = 1; // Volver a elegir categoría
+                } else if (input.includes("detalle") || input.includes("especificaciones")) {
+                    speak("Claro, por ejemplo, la Fender Stratocaster tiene tres pastillas de bobina simple y un cuerpo de aliso. ¿Deseas volver al menú principal?");
+                    conversationLevel = 1;
+                } else {
+                    speak("Entendido. Volviendo al menú de categorías. ¿Te interesa guitarras, teclados o baterías?");
+                    conversationLevel = 1;
+                }
+            }
+        }
+
+        // --- Manejadores de Eventos del Reconocimiento ---
+
+        recognition.onstart = () => {
+            listening = true;
+            statusDisplay.textContent = "Escuchando...";
+            micButton.classList.remove('bg-blue-600');
+            micButton.classList.add('bg-red-600', 'listening-pulse');
+        };
+
+        recognition.onend = () => {
+            listening = false;
+            // No cambiar el estado aquí si es que el TTS va a hablar.
+            // El estado se gestiona en speak() y en el evento 'onresult'
+            if (conversationLevel === 0) {
+                statusDisplay.textContent = "Toca el micrófono para activar";
+                micButton.classList.remove('bg-red-600', 'listening-pulse');
+                micButton.classList.add('bg-blue-600');
+            }
+        };
+
+        recognition.onerror = (event) => {
+            console.error("Error en SpeechRecognition:", event.error);
+            if (event.error === 'no-speech') {
+                statusDisplay.textContent = "No detecté audio. Intenta de nuevo.";
+            } else if (event.error === 'audio-capture') {
+                statusDisplay.textContent = "Error al capturar el micrófono.";
+            } else if (event.error === 'not-allowed') {
+                statusDisplay.textContent = "Permiso de micrófono denegado.";
+            }
+            listening = false;
+            micButton.classList.remove('bg-red-600', 'listening-pulse');
+            micButton.classList.add('bg-blue-600');
+        };
+
+        recognition.onresult = (event) => {
+            // El modo 'continuous' puede enviar múltiples resultados.
+            // Usamos el último resultado final.
+            const lastResult = event.results[event.results.length - 1];
+            if (lastResult.isFinal) {
+                const transcript = lastResult[0].transcript;
+                console.log("Detectado:", transcript);
+
+                // Detenemos el reconocimiento para procesar
+                recognition.stop();
+
+                handleVoiceInput(transcript);
+            }
+        };
+
+        // --- Funciones auxiliares y Event Listeners ---
+
+        // Iniciar/Detener reconocimiento con el botón
+        micButton.addEventListener('click', () => {
+            if (!SpeechRecognition) return;
+
+            if (listening) {
+                recognition.stop();
+                console.log("Reconocimiento detenido manualmente.");
+            } else {
+                startListening(true); // true = iniciado por usuario
+            }
+        });
+
+        function startListening(userInitiated = false) {
+            if (listening) return;
+
+            // Si el usuario lo activa, y la conversación estaba en 0, activamos
+            if (userInitiated && conversationLevel === 0) {
+                conversationLevel = 1;
+                speak("¡Hola! Bienvenido a la tienda de música. ¿Te interesa saber sobre guitarras, teclados o baterías?");
+            }
+            // Si no fue el usuario (fue el TTS), solo empezamos a escuchar
+            else {
+                try {
+                    recognition.start();
+                } catch (e) {
+                    console.error("Error al iniciar recognition:", e);
+                }
+            }
+        }
+
+        // Función para añadir burbujas de chat
+        function addChatBubble(text, user) {
+            const bubble = document.createElement('div');
+            bubble.classList.add('chat-bubble');
+            bubble.textContent = text;
+            if (user === 'user') {
+                bubble.classList.add('user-bubble');
+            } else {
+                bubble.classList.add('sys-bubble');
+            }
+            chatContainer.appendChild(bubble);
+            // Hacer scroll automático al fondo
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+    </script>
+</body>
+
+</html>
